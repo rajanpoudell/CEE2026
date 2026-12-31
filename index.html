@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MECEE-BL 2026 OCR Search</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #171a21;
+      --border: #262b36;
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --accent: #4f8cff;
+      --hl: #3b2f0b;
+      --hl-text: #ffd666;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 1000px;
+      margin: 0 auto;
+      padding: 24px 16px 64px;
+    }
+    h1 {
+      font-size: 1.35rem;
+      margin: 0 0 6px;
+    }
+    .sub {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin: 0 0 18px;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 220px auto;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 720px) {
+      .controls { grid-template-columns: 1fr; }
+    }
+    input, select, button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 12px;
+      font-size: 0.95rem;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    button {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.ghost {
+      background: var(--card);
+      border-color: var(--border);
+      color: var(--text);
+      font-weight: 500;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 0.85rem;
+      margin-bottom: 18px;
+    }
+    .upload-label {
+      cursor: pointer;
+      color: var(--accent);
+      text-decoration: underline;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .file { color: #b8c7e0; font-weight: 600; word-break: break-all; }
+    .snippet {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+      color: #d7dce5;
+    }
+    mark {
+      background: var(--hl);
+      color: var(--hl-text);
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 36px 12px;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>MECEE-BL 2026 OCR Search</h1>
+    <p class="sub">Search across all indexed PDFs by name, roll number, program, or institution. Separate multiple terms with spaces (all must match on the same page).</p>
+
+    <div class="controls">
+      <input id="q" type="search" placeholder="e.g. soniya bpt ku school  or  26134440" autocomplete="off" />
+      <select id="fileFilter">
+        <option value="">All PDFs</option>
+      </select>
+      <button id="searchBtn">Search</button>
+    </div>
+
+    <div class="bar">
+      <span id="status">Loading data.json…</span>
+      <span>
+        <label class="upload-label" for="fileInput">Or load local .jsonl / .json</label>
+        <input id="fileInput" type="file" accept=".json,.jsonl" hidden />
+      </span>
+    </div>
+
+    <div id="results"></div>
+  </div>
+
+  <script>
+    let DATA = [];
+    const qEl = document.getElementById("q");
+    const fileFilterEl = document.getElementById("fileFilter");
+    const statusEl = document.getElementById("status");
+    const resultsEl = document.getElementById("results");
+    const fileInput = document.getElementById("fileInput");
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function populateFiles() {
+      const files = [...new Set(DATA.map(r => r.f))].sort();
+      fileFilterEl.innerHTML = `<option value="">All PDFs (${files.length})</option>` +
+        files.map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
+    }
+
+    function highlight(text, terms) {
+      let out = escapeHtml(text);
+      for (const term of terms) {
+        if (!term) continue;
+        const safe = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        out = out.replace(new RegExp(`(${safe})`, "gi"), "<mark>$1</mark>");
+      }
+      return out;
+    }
+
+    function getMatchingLines(fullText, terms) {
+      const lines = fullText.split(/\r?\n/);
+      const matched = [];
+      for (let i = 0; i < lines.length; i++) {
+        const low = lines[i].toLowerCase();
+        if (terms.some(t => low.includes(t))) {
+          const start = Math.max(0, i - 1);
+          const end = Math.min(lines.length, i + 2);
+          for (let j = start; j < end; j++) {
+            if (!matched.includes(j)) matched.push(j);
+          }
+        }
+      }
+      matched.sort((a, b) => a - b);
+      const out = [];
+      let prev = -2;
+      for (const idx of matched.slice(0, 24)) {
+        if (idx > prev + 1 && out.length) out.push("...");
+        out.push(lines[idx]);
+        prev = idx;
+      }
+      return out.join("\n");
+    }
+
+    function runSearch() {
+      const raw = qEl.value.trim();
+      const fileSel = fileFilterEl.value;
+      if (!DATA.length) return;
+
+      if (!raw) {
+        resultsEl.innerHTML = `<div class="empty">Type a name, roll number, program, or institution above to search ${DATA.length} pages.</div>`;
+        statusEl.textContent = `Ready · ${DATA.length} pages loaded`;
+        return;
+      }
+
+      const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+      const hits = [];
+
+      for (const rec of DATA) {
+        if (fileSel && rec.f !== fileSel) continue;
+        const low = rec._low;
+        if (terms.every(t => low.includes(t))) {
+          hits.push(rec);
+          if (hits.length >= 100) break;
+        }
+      }
+
+      statusEl.textContent = hits.length >= 100
+        ? `Showing first 100 matches (refine your query)`
+        : `Found ${hits.length} matching page${hits.length === 1 ? "" : "s"}`;
+
+      if (!hits.length) {
+        resultsEl.innerHTML = `<div class="empty">No matches for <b>${escapeHtml(raw)}</b>. Try shorter keywords (e.g. just a surname or roll number).</div>`;
+        return;
+      }
+
+      resultsEl.innerHTML = hits.map(rec => `
+        <div class="card">
+          <div class="meta">
+            <span class="file">${escapeHtml(rec.f)}</span>
+            <span>Page ${rec.p}</span>
+          </div>
+          <pre class="snippet">${highlight(getMatchingLines(rec.t, terms), terms)}</pre>
+        </div>
+      `).join("");
+    }
+
+    function ingest(records) {
+      DATA = records.map(r => {
+        const f = r.f ?? r.file ?? "";
+        const p = r.p ?? r.page ?? 0;
+        const t = r.t ?? r.text ?? "";
+        return { f, p, t, _low: t.toLowerCase() };
+      });
+      populateFiles();
+      statusEl.textContent = `Ready · ${DATA.length} pages loaded`;
+      runSearch();
+    }
+
+    async function loadDefault() {
+      try {
+        const res = await fetch("./data.json");
+        if (!res.ok) throw new Error("Missing data.json");
+        const json = await res.json();
+        ingest(json);
+      } catch (err) {
+        statusEl.textContent = "data.json not found — upload your .json or .jsonl file manually.";
+        resultsEl.innerHTML = `<div class="empty">Place <code>data.json</code> next to <code>index.html</code>, or click <b>Or load local .jsonl / .json</b> above.</div>`;
+      }
+    }
+
+    fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      statusEl.textContent = `Parsing ${file.name}…`;
+      const text = await file.text();
+      try {
+        if (file.name.endsWith(".jsonl")) {
+          const rows = text.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l));
+          ingest(rows);
+        } else {
+          ingest(JSON.parse(text));
+        }
+      } catch (err) {
+        statusEl.textContent = "Failed to parse file: " + err.message;
+      }
+    });
+
+    document.getElementById("searchBtn").addEventListener("click", runSearch);
+    fileFilterEl.addEventListener("change", runSearch);
+    let timer;
+    qEl.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(runSearch, 180);
+    });
+
+    loadDefault();
+  </script>
+</body>
+</html>
